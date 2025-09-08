@@ -146,8 +146,8 @@ def train(dataloader, model, loss_fn, optimizer):
         X, y = X.to(DEVICE), y.to(DEVICE)
 
         # Compute prediction error
-        logits = model(X)
-        loss = loss_fn(logits, y)
+        logits = model(X).squeeze(-1)  # (batch_size,)
+        loss = loss_fn(logits, y)      # scalar, if reduction is not None
         epoch_loss += loss.item()
 
         # Backpropagation
@@ -160,59 +160,81 @@ def train(dataloader, model, loss_fn, optimizer):
 
 
 
-def evaluate(dataloader, model, loss_fn):
+def evaluate(dataloader, model, loss_fn, threshold=0):
     model.eval()
     total_loss = 0.0
-    all_preds, all_probs, all_labels = [], [], []
+    all_preds, all_logits, all_labels = [], [], []
     
     with torch.no_grad():
         for x, y in dataloader:
             x, y = x.to(DEVICE), y.to(DEVICE)
-            logits = model(x)            # (batch_size, n_classes)
-            loss = loss_fn(logits, y)    # scalar
+            logits = model(x).squeeze(-1) # (batch_size,)
+            loss = loss_fn(logits, y)     # scalar, if reduction is not None
             total_loss += loss.item() 
             
-            preds = logits.argmax(dim=1)        
-            probs = logits.softmax(dim=1)[:, 1]  # probability of positive class
+            preds = torch.where(logits > threshold, 1, -1)   # encoded in {1, -1}
             all_preds.append(preds.cpu())
-            all_probs.append(probs.cpu())
+            all_logits.append(logits.cpu())
             all_labels.append(y.cpu())
     
-    all_preds = torch.cat(all_preds)    # (N,)
-    all_probs = torch.cat(all_probs)    # (N,)
-    all_labels = torch.cat(all_labels)  # (N,)
+    all_preds = torch.cat(all_preds)      # (N,)
+    all_logits = torch.cat(all_logits)    # (N,)
+    all_labels = torch.cat(all_labels)    # (N,)
 
     
     avg_eval_loss = total_loss / len(dataloader.dataset)
-    auc = roc_auc_score(all_labels, all_probs)
+    auc = roc_auc_score(all_labels, all_logits)
     acc = accuracy_score(all_labels, all_preds)
     prec = precision_score(all_labels, all_preds, zero_division=np.nan)
     rec = recall_score(all_labels, all_preds, zero_division=np.nan)
     cm = confusion_matrix(all_labels, all_preds)
     
     return avg_eval_loss, auc, acc, prec, rec, cm    
+    # return avg_eval_loss, acc, prec, rec, cm    
 
 
-reduction_fn_map = {
-    'sum': torch.sum,   
-    'mean': torch.mean,
-}
 
-def perceptron_loss(logits, y, reduction='sum'): 
+
+
+def loss_fn_factory(loss_fn_name, reduction='sum'): 
     """
-    Args: 
-        logits: (batch_size,)
-        y: (batch_size,)
+    Factory function to create loss functions.
     """
-    if reduction is None: 
-        return torch.clamp(-y * logits, min=0)
-    
-    reduction_fn = reduction_fn_map.get(reduction, torch.sum)
-    return reduction_fn(torch.clamp(-y * logits, min=0))  # clamp: max(0, -y*logits)
 
-def hinge_loss(logits, y, reduction='sum'): 
-    if reduction is None: 
-        return torch.clamp(1-y * logits, min=0)
+    loss_fn_map = {
+        'logistic': lambda logits, y: torch.log(1 + torch.exp(-y * logits)), 
+        'perceptron': lambda logits, y: torch.clamp(-y * logits, min=0), 
+        'hinge': lambda logits, y: torch.clamp(1 - y * logits, min=0)
+    }
+
+    reduction_fn_map = {
+        'sum': torch.sum,   
+        'mean': torch.mean,
+    }
     
-    reduction_fn = reduction_fn_map.get(reduction, torch.sum)
-    return reduction_fn(torch.clamp(1-y * logits, min=0))  # clamp: max(0, 1-y*logits)
+    assert loss_fn_name in loss_fn_map, f"Invalid loss function name: {loss_fn_name}"
+    assert reduction in reduction_fn_map or reduction is None, f"Invalid reduction: {reduction}"
+
+    def func(logits, y, reduction=reduction): 
+        """
+        Args: 
+            logits:    (batch_size,)
+            y:         (batch_size,)
+            reduction: how should the result be aggregated: 'sum', 'mean', or None
+        """
+        loss_fn = loss_fn_map.get(loss_fn_name)
+
+        losses = loss_fn(logits, y)
+        # print(f"logits.size(): {logits.size()}")
+        # print(f"y.size(): {y.size()}")
+        # print(f"losses.size(): {losses.size()}")
+        # print(f"losses: {losses}")
+
+        if reduction is None: 
+            return losses
+        
+        reduction_fn = reduction_fn_map.get(reduction)
+
+        return reduction_fn(losses) 
+
+    return func
