@@ -2,8 +2,19 @@ import torch
 from torch.utils.data import Dataset
 import numpy as np
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, precision_score, recall_score, confusion_matrix, roc_auc_score
+
+from const import DEVICE
 
 class EmailDataset(Dataset):
+    """
+    Custom Dataset for email data.
+    Args:
+        X: a sparse tensor (2D) of shape (n_samples, n_features)
+        Y: a normal tensor (1D) of shape (n_samples,)
+        transform: optional function to transform the email data
+        target_transform: optional function to transform the labels
+    """
     def __init__(self, X, Y, transform=None, target_transform=None):
         self.X = X
         self.Y = Y
@@ -22,7 +33,6 @@ class EmailDataset(Dataset):
             label = self.target_transform(label)
         return email, label
     
-
 
 def stratified_split(X, Y, splits, random_state=42, report=False):
     """
@@ -83,6 +93,16 @@ def stratified_split(X, Y, splits, random_state=42, report=False):
 
 
 def sparse_collate(batch):
+    """
+    Custom collate function to batch sparse tensors.
+
+    Args: 
+        batch: list of tuples (X_i, Y_i), where X_i is a sparse tensor and Y_i is a normal tensor
+
+    Returns:
+        X_batch: a sparse tensor of shape (batch_size, n_features)
+        Y_batch: a normal tensor of shape (batch_size,)
+    """
     Xs, Ys = zip(*batch)  # unpack list of (X_i, Y_i)
 
     X_indices = []
@@ -102,11 +122,97 @@ def sparse_collate(batch):
         (len(batch), Xs[0].shape[0])    # (batch_size, n_features)
     )
 
-    Y_batch = torch.stack(Ys)
-
-    print(f"Batch X shape: {X_batch.shape}, Y shape: {Y_batch.shape}")
-    print(type(X_batch), type(Y_batch))
+    Y_batch = torch.stack(Ys).long()  # (batch_size,)
 
     return X_batch, Y_batch
 
 
+def train(dataloader, model, loss_fn, optimizer):
+    """
+    Training loop for one epoch.
+    Args:
+        dataloader: DataLoader for training data
+        model: the neural network model
+        loss_fn: loss function
+        optimizer: optimization algorithm
+
+    Returns: 
+        Average loss over the epoch
+    """
+    size = len(dataloader.dataset)
+    model.train()
+    epoch_loss = 0
+    for batch_idx, (X, y) in enumerate(dataloader):
+        X, y = X.to(DEVICE), y.to(DEVICE)
+
+        # Compute prediction error
+        logits = model(X)
+        loss = loss_fn(logits, y)
+        epoch_loss += loss.item()
+
+        # Backpropagation
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+
+    return epoch_loss / size
+    
+
+
+
+def evaluate(dataloader, model, loss_fn):
+    model.eval()
+    total_loss = 0.0
+    all_preds, all_probs, all_labels = [], [], []
+    
+    with torch.no_grad():
+        for x, y in dataloader:
+            x, y = x.to(DEVICE), y.to(DEVICE)
+            logits = model(x)            # (batch_size, n_classes)
+            loss = loss_fn(logits, y)    # scalar
+            total_loss += loss.item() 
+            
+            preds = logits.argmax(dim=1)        
+            probs = logits.softmax(dim=1)[:, 1]  # probability of positive class
+            all_preds.append(preds.cpu())
+            all_probs.append(probs.cpu())
+            all_labels.append(y.cpu())
+    
+    all_preds = torch.cat(all_preds)    # (N,)
+    all_probs = torch.cat(all_probs)    # (N,)
+    all_labels = torch.cat(all_labels)  # (N,)
+
+    
+    avg_eval_loss = total_loss / len(dataloader.dataset)
+    auc = roc_auc_score(all_labels, all_probs)
+    acc = accuracy_score(all_labels, all_preds)
+    prec = precision_score(all_labels, all_preds, zero_division=np.nan)
+    rec = recall_score(all_labels, all_preds, zero_division=np.nan)
+    cm = confusion_matrix(all_labels, all_preds)
+    
+    return avg_eval_loss, auc, acc, prec, rec, cm    
+
+
+reduction_fn_map = {
+    'sum': torch.sum,   
+    'mean': torch.mean,
+}
+
+def perceptron_loss(logits, y, reduction='sum'): 
+    """
+    Args: 
+        logits: (batch_size,)
+        y: (batch_size,)
+    """
+    if reduction is None: 
+        return torch.clamp(-y * logits, min=0)
+    
+    reduction_fn = reduction_fn_map.get(reduction, torch.sum)
+    return reduction_fn(torch.clamp(-y * logits, min=0))  # clamp: max(0, -y*logits)
+
+def hinge_loss(logits, y, reduction='sum'): 
+    if reduction is None: 
+        return torch.clamp(1-y * logits, min=0)
+    
+    reduction_fn = reduction_fn_map.get(reduction, torch.sum)
+    return reduction_fn(torch.clamp(1-y * logits, min=0))  # clamp: max(0, 1-y*logits)
