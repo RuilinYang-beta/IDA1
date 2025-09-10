@@ -81,7 +81,6 @@ def stratified_split(X, Y, splits, random_state=42, report=False):
         Y_part = Y[idx_tensor]
         subsets.append((X_part, Y_part))
 
-
     if report:
         for i, (X_part, Y_part) in enumerate(subsets):
             unique, counts = torch.unique(Y_part, return_counts=True)
@@ -194,6 +193,20 @@ def evaluate(dataloader, model, loss_fn, threshold=0):
     # return avg_eval_loss, acc, prec, rec, cm    
 
 
+def logistic_loss(logits, y, FP_penalty:float=None, FN_penalty:float=None): 
+    z = -y * logits
+    base = torch.maximum(z, torch.zeros_like(logits)) + torch.log(1 + torch.exp(-torch.abs(z))) # more stable implementation of softplus
+    if FP_penalty:
+        FP_mask = (y < 0 ) & (logits > 0)   
+        # print(f"type(y): {type(y)}; y.size(): {y.size()}; y.dtype: {y.dtype}")
+        # print(f"type(logits): {type(logits)}; logits.size(): {logits.size()}; logits.dtype: {logits.dtype}")
+        # print(f"type(base): {type(base)}; len(base): {len(base)}; base[0].size(): {base[0].size()}; base[0].dtype: {base[0].dtype}")
+        # print(f"type(FP_mask): {type(FP_mask)}; FP_mask.size(): {FP_mask.size()}; FP_mask.dtype: {FP_mask.dtype}")
+        base[FP_mask] *= FP_penalty
+    if FN_penalty: 
+        FN_mask = (y > 0 ) & (logits < 0)  
+        base[FN_mask] *= FN_penalty
+    return base
 
 
 
@@ -204,8 +217,8 @@ def loss_fn_factory(loss_fn_name, reduction='sum'):
     softplus_try = nn.Softplus()
 
     loss_fn_map = {
-        # 'logistic': lambda logits, y: torch.clamp(torch.log(1 + torch.exp(-y * logits)), max=100), # an artificial upper bound
-        'logistic': lambda logits, y: softplus_try(-y * logits),  
+        # 'logistic': lambda logits, y: torch.maximum(-y*logits, torch.tensor((0))) + torch.log(1 + torch.exp(-torch.abs(-y*logits))), # more stable implementation of softplus
+        'logistic': lambda logits, y: logistic_loss(logits, y),
         'perceptron': lambda logits, y: torch.clamp(-y * logits, min=0), 
         'hinge': lambda logits, y: torch.clamp(1 - y * logits, min=0)
     }

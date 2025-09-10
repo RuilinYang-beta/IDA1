@@ -26,7 +26,7 @@ X = torch.sparse_coo_tensor(indices.to(torch.int32),
 
 Y = torch.from_numpy(Y_raw).to(torch.float32)
 
-train_split, dev_split, test_split = stratified_split(X, Y, splits=[0.7, 0.1, 0.2], random_state=42, report=False)
+train_split, dev_split, test_split = stratified_split(X, Y, splits=[0.7, 0.1, 0.2], random_state=42, report=True)
 
 # # X_train, Y_train = train    
 # # X_dev, Y_dev = dev
@@ -45,9 +45,9 @@ model = LinearClassifier(X.size()[1], 1)  # .to(DEVICE)
 loss_fn = loss_fn_factory(loss_fn_name, reduction="sum")
 optimizer = torch.optim.SGD(model.parameters(), lr=1e-3)
 
-epochs = 3
+epochs = 10
 best_loss = float("inf")
-patience, patience_counter = 3, 0
+patience, patience_counter = 5, 0
 best_state = None
 
 for t in range(epochs):
