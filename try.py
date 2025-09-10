@@ -2,7 +2,7 @@ import numpy as np
 from scipy.io import loadmat
 
 import torch
-import torch.nn as nn      
+    
 from torch.utils.data import DataLoader
 
 from utils import EmailDataset
@@ -12,7 +12,7 @@ from utils import loss_fn_factory
 from const import DEVICE, BATCH_SIZE
 from models import LinearClassifier
 
-loss_fn_name = 'hinge'   # one of ['logistic', 'perceptron', 'hinge']
+loss_fn_name = 'logistic'   # one of ['logistic', 'perceptron', 'hinge']
 
 # ============ load, convert, and split data ============
 data = loadmat("emails.mat")
@@ -63,15 +63,15 @@ for t in range(epochs):
     print(f"Eval recall: {(rec):>7f}")
     print(f"Confusion matrix:\n{cm}")
 
-    # if avg_eval_loss < best_loss:
-    #     best_loss = avg_eval_loss
-    #     best_state = model.state_dict()
-    #     patience_counter = 0
-    # else: 
-    #     patience_counter += 1
-    #     if patience_counter >= patience:
-    #         print(f"Eval loss not improving for {patience} epochs!\nEarly stopping...")
-    #         break
+    if avg_eval_loss < best_loss:
+        best_loss = avg_eval_loss
+        best_state = model.state_dict()
+        patience_counter = 0
+    else: 
+        patience_counter += 1
+        if patience_counter >= patience:
+            print(f"Eval loss not improving for {patience} epochs!\nEarly stopping...")
+            break
 
 print("Done!")
 

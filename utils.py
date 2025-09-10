@@ -1,4 +1,5 @@
 import torch 
+import torch.nn as nn  
 from torch.utils.data import Dataset
 import numpy as np
 from sklearn.model_selection import train_test_split
@@ -200,9 +201,11 @@ def loss_fn_factory(loss_fn_name, reduction='sum'):
     """
     Factory function to create loss functions.
     """
+    softplus_try = nn.Softplus()
 
     loss_fn_map = {
-        'logistic': lambda logits, y: torch.log(1 + torch.exp(-y * logits)), 
+        # 'logistic': lambda logits, y: torch.clamp(torch.log(1 + torch.exp(-y * logits)), max=100), # an artificial upper bound
+        'logistic': lambda logits, y: softplus_try(-y * logits),  
         'perceptron': lambda logits, y: torch.clamp(-y * logits, min=0), 
         'hinge': lambda logits, y: torch.clamp(1 - y * logits, min=0)
     }
@@ -215,6 +218,8 @@ def loss_fn_factory(loss_fn_name, reduction='sum'):
     assert loss_fn_name in loss_fn_map, f"Invalid loss function name: {loss_fn_name}"
     assert reduction in reduction_fn_map or reduction is None, f"Invalid reduction: {reduction}"
 
+    loss_fn = loss_fn_map.get(loss_fn_name)
+
     def func(logits, y, reduction=reduction): 
         """
         Args: 
@@ -222,9 +227,10 @@ def loss_fn_factory(loss_fn_name, reduction='sum'):
             y:         (batch_size,)
             reduction: how should the result be aggregated: 'sum', 'mean', or None
         """
-        loss_fn = loss_fn_map.get(loss_fn_name)
 
         losses = loss_fn(logits, y)
+        # print(f"logits: {logits}")
+        # print(f"losses: {losses}")
         # print(f"logits.size(): {logits.size()}")
         # print(f"y.size(): {y.size()}")
         # print(f"losses.size(): {losses.size()}")
