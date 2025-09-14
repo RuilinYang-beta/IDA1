@@ -1,11 +1,56 @@
+import sys 
+import os
+import csv
+import time 
+from functools import wraps
+from math import prod
+from itertools import product
+from typing import Union, List, Tuple
+from scipy.io import loadmat
+from scipy import sparse
+from sklearn.feature_extraction.text import TfidfTransformer
+
 import torch 
-import torch.nn as nn  
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, DataLoader
 import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, precision_score, recall_score, confusion_matrix, roc_auc_score
 
-from const import DEVICE
+from models import LinearClassifier
+from const import DEVICE, BATCH_SIZE
+
+Split = Tuple[torch.Tensor, torch.Tensor]
+
+def timer(format_func=lambda elapsed, *args, **kwargs: f"\tElapsed: {elapsed:.4f} seconds"):
+    """
+    A decorator to time a function and print the elapsed time using a custom format function.
+    """
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            start = time.time()
+            result = func(*args, **kwargs)
+            end = time.time()
+            print(format_func(end-start, *args, **kwargs))
+            return result
+        return wrapper
+    return decorator
+
+class Logger:
+    """
+    A class to duplicate stdout to both console and a file.
+    """
+    def __init__(self, filename):
+        self.file = open(filename, "a")
+        self.stdout = sys.stdout  
+
+    def write(self, data):
+        self.stdout.write(data)
+        self.file.write(data)
+
+    def flush(self):  
+        self.stdout.flush()
+        self.file.flush()
 
 class EmailDataset(Dataset):
     """
@@ -13,42 +58,74 @@ class EmailDataset(Dataset):
     Args:
         X: a sparse tensor (2D) of shape (n_samples, n_features)
         Y: a normal tensor (1D) of shape (n_samples,)
-        transform: optional function to transform the email data
-        target_transform: optional function to transform the labels
+        tf_transform: if True, apply TF transformation to each email vector
     """
-    def __init__(self, X, Y, transform=None, target_transform=None):
+    def __init__(self, X, Y, tf_transform=False):
         self.X = X
         self.Y = Y
-        self.transform = transform
-        self.target_transform = target_transform
+        self.tf_transform = tf_transform
 
     def __len__(self):
         return len(self.Y)
+    
+    def tf_transform_fn(self, row): 
+        total_words = torch.sparse.sum(row)
+        tf_values = row.values() / total_words
+
+        return torch.sparse_coo_tensor(row.indices(), tf_values, row.shape)        
 
     def __getitem__(self, idx):
-        email = self.X[idx]
+        email = self.X[idx].coalesce()
         label = self.Y[idx]
-        if self.transform:
-            email = self.transform(email)
-        if self.target_transform:
-            label = self.target_transform(label)
+        if self.tf_transform:
+            email = self.tf_transform_fn(email)
         return email, label
     
 
-def stratified_split(X, Y, splits, random_state=42, report=False):
+def load_as_tensor(filepath, tf_transform=False, intercept=True): 
+    data = loadmat(filepath)
+    X_raw = data['X'].T             # (10000, 57173): 10000 examples, 57173 features; COO matrix
+    if tf_transform: 
+        # apply TF transformation, skip IDF; because dataset is unrealistically unbalanced
+        X_raw = TfidfTransformer(use_idf=False).fit_transform(X_raw).tocoo()   
+    if intercept:
+        # add one feature for intercept weight
+        ones_col = sparse.coo_matrix(np.ones((X_raw.shape[0], 1)))
+        X_raw = sparse.hstack([ones_col, X_raw], format="coo")
+    Y_raw = data['Y'].flatten()     # (10000,): 10000 labels, {-1,  1} encoding
+
+    # TODO: for testing only; comment for production
+    # X_raw = X_raw.tocsr()[:1000, :].tocoo()
+    # Y_raw = Y_raw[:1000]
+    
+    indices = torch.from_numpy(np.vstack([X_raw.row, X_raw.col]))
+    X = torch.sparse_coo_tensor(indices.to(torch.int32), 
+                                torch.from_numpy(X_raw.data).to(torch.float32), 
+                                X_raw.shape)
+
+    Y = torch.from_numpy(Y_raw).to(torch.float32)    
+    return X, Y
+
+
+def stratified_split(X, Y, splits:Union[int, List[float]], random_state=42, report=False):
     """
     Split a sparse tensor (X) and normal tensor (Y) into stratified subsets according to ratios in `splits`.
 
     Args:
         X: a tensor with layout=torch.sparse_coo (2D)
         Y: a normal tensor (1D)
-        splits: list of floats, e.g. [0.8, 0.2] or [0.7, 0.1, 0.2]
+        splits: list of floats, e.g. [0.8, 0.2] or [0.7, 0.1, 0.2]; 
+                or an integer n, meaning n equal splits
         random_state: random seed for reproducibility
         report: if True, print class distribution in each subset
 
     Returns:
         List of (X_part, Y_part) tuples, each as PyTorch tensors
     """
+    if isinstance(splits, int):
+        n_splits = splits
+        splits = [1.0 / n_splits] * n_splits
+
     n_samples = Y.shape[0]
     all_indices = np.arange(n_samples)
     Y_numpy = Y.cpu().numpy()
@@ -89,7 +166,76 @@ def stratified_split(X, Y, splits, random_state=42, report=False):
                 print(f"  Class {u.item()}: {c.item()} ({c.item()/len(Y_part)*100:.1f}%)")
             print(f"  Total: {len(Y_part)} samples\n")
 
-    return subsets    
+    return subsets  
+
+
+def get_dataloader(splits:Union[Split, List[Split]], tf_transform, batch_size=BATCH_SIZE, shuffle=True, num_workers=0):
+    if isinstance(splits, list):
+        return [_get_dataloader(s, tf_transform, batch_size, shuffle, num_workers) 
+                for s in splits]
+    else:
+        return _get_dataloader(splits, tf_transform, batch_size, shuffle, num_workers)
+
+
+def _get_dataloader(split:Split, tf_transform, batch_size, shuffle, num_workers):
+    X, Y = split
+    dataset = EmailDataset(X, Y, tf_transform)
+    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, 
+                        num_workers=num_workers, collate_fn=sparse_collate)
+    return dataloader
+
+def get_hyperparam_sets(hyperparam_dict): 
+    keys = hyperparam_dict.keys()
+    values = hyperparam_dict.values()
+
+    hp_sets = (
+        frozenset(zip(keys, combo))   # immutable & hashable
+        for combo in product(*values)
+    )
+
+    num_hp_sets = prod(len(v) for v in values)
+
+    return hp_sets, num_hp_sets        
+
+def record_hp_performances(hp_performances, outer_fold_idx, path, aggregate=False): 
+    rows = []
+    for k, v in hp_performances.items():
+        k = dict(k)            
+        row = {}
+        if aggregate:
+            for inner_k, inner_v in v.items():   # v: { 'train_losses': [], 'dev_losses': [], 'aucs': [], 'cm': [] }
+                if isinstance(inner_v[0], np.ndarray): 
+                    v[inner_k] = (np.sum(inner_v, axis=0) / len(inner_v)).tolist()
+                else: 
+                    v[inner_k] = sum(inner_v) / len(inner_v)            
+        row = {'outer_fold': outer_fold_idx, 'hyperparams': k, **v, }   # merge key + value dict
+        rows.append(row)
+
+    # Collect all column names
+    fieldnames = sorted({k for row in rows for k in row.keys()})
+
+    # Write to CSV
+    os.makedirs(os.path.dirname(path), exist_ok=True)        
+    file_exists = os.path.isfile(path)
+    with open(path, "a", newline="") as f: 
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if not file_exists:      # only write header if new file
+            writer.writeheader()
+        writer.writerows(rows)
+
+def merge_splits(splits:List[Split]) -> Split:
+    """
+    Merge a list of (X_part, Y_part) tuples into a single (X, Y) tuple.
+    Args:
+        splits: list of (X_part, Y_part) tuples
+
+    Returns:
+        A single (X, Y) tuple
+    """
+    X_merged = torch.cat([s[0] for s in splits], dim=0)
+    Y_merged = torch.cat([s[1] for s in splits], dim=0)
+        
+    return X_merged, Y_merged
 
 
 def sparse_collate(batch):
@@ -127,7 +273,119 @@ def sparse_collate(batch):
     return X_batch, Y_batch
 
 
-def train(dataloader, model, loss_fn, optimizer):
+def loss_fn_factory(loss_fn_name, reduction='sum', **kwargs): 
+    """
+    Factory function to create loss functions.
+    """
+    loss_fn_map = {
+        'logistic': lambda logits, y: torch.maximum(-y*logits, torch.zeros_like(logits)) + torch.log(1 + torch.exp(-torch.abs(-y*logits))),
+        'perceptron': lambda logits, y: torch.clamp(-y * logits, min=0), 
+        'hinge': lambda logits, y: torch.clamp(1 - y * logits, min=0)
+    }
+
+    reduction_fn_map = {
+        'sum': torch.sum,   
+        'mean': torch.mean,
+    }
+
+    loss_fn = loss_fn_map.get(loss_fn_name)
+    reduction_fn = reduction_fn_map.get(reduction) if reduction else None
+    FP_penalty = kwargs.get('FP_penalty', None)
+    FN_penalty = kwargs.get('FN_penalty', None)
+
+    def func(logits, y): 
+        """
+        Args: 
+            logits:    (batch_size,)
+            y:         (batch_size,)
+            reduction: how should the result be aggregated: 'sum', 'mean', or None
+        """
+        # base losses
+        losses = loss_fn(logits, y)
+
+        # losses with FP/FN penalties
+        if FP_penalty:
+            FP_mask = (y < 0 ) & (logits > 0)   
+            losses[FP_mask] *= FP_penalty
+        if FN_penalty: 
+            FN_mask = (y > 0 ) & (logits < 0)  
+            losses[FN_mask] *= FN_penalty        
+
+        # aggregation
+        if reduction_fn:
+            return reduction_fn(losses) 
+
+        return losses
+
+    return func
+
+@timer()
+def train(train_dl, eval_dl, hp, epochs=50, log_every=5, early_stopping=True, patience=5):
+    """
+    Returns: 
+        train_loss, eval_loss, auc, FP, FN of the model with lowest eval_loss
+    """
+    # unpack hyperparams
+    hp = dict(hp)
+    loss_fn_name = hp.get('loss_fn_name')
+    # TODO: remove default values; they are only for testing
+    l2_lambda = hp.get('l2_lambda', None)
+    FP_penalty = hp.get('FP_penalty', None)
+    lr = hp.get('lr', 1e-3)
+
+    # init loss_fn, model, optimizer
+    loss_fn = loss_fn_factory(loss_fn_name, reduction="sum", FP_penalty=FP_penalty)
+    n_features = train_dl.dataset.X.shape[1]
+    model = LinearClassifier(n_features, 1)  # d_in = n_features; d_out = 1
+    model.to(DEVICE)
+    optimizer = torch.optim.SGD(model.parameters(), lr=lr)
+
+    patience_counter = 0
+
+    bests = {
+        'train_loss': None,
+        'eval_loss': float('inf'),
+        'auc': None,
+        'cm': None, 
+        'prec': None, 
+        'rec': None
+    }
+
+    for t in range(epochs):
+        train_loss = train_epoch(train_dl, model, loss_fn, optimizer, l2_lambda=l2_lambda)
+        eval_loss, auc, acc, prec, rec, cm = evaluate(eval_dl, model, loss_fn)
+
+        # train_losses.append(train_loss)
+        # dev_losses.append(dev_loss)
+        # aucs.append(auc)
+
+        if log_every: 
+            if t % log_every == 0 or t == epochs - 1:
+                print(f"-------------------------------\nEpoch {t}")
+                print(f"- train loss: {train_loss:>7f}; dev loss: {eval_loss:>7f}; auc: {auc:>7f}")
+                print(cm)
+
+        # --------------- patience-based early stopping ---------------
+        if early_stopping: 
+            if eval_loss < bests['eval_loss']:
+                bests['train_loss'] = train_loss
+                bests['eval_loss'] = eval_loss
+                bests['auc'] = auc
+                bests['cm'] = cm
+                bests['prec'] = prec
+                bests['rec'] = rec
+                patience_counter = 0
+            else: 
+                patience_counter += 1
+                if patience_counter >= patience:
+                    print(f"Dev loss not improving for {patience} epochs!\nEarly stopping...")
+                    break
+
+    print("Done!")      
+    return bests.values()
+
+
+def train_epoch(dataloader, model, loss_fn, optimizer, l2_lambda=None):
     """
     Training loop for one epoch.
     Args:
@@ -148,8 +406,14 @@ def train(dataloader, model, loss_fn, optimizer):
         # Compute prediction error
         logits = model(X).squeeze(-1)  # (batch_size,)
         loss = loss_fn(logits, y)      # scalar, if reduction is not None
+
+        if l2_lambda:
+            l2_norm = sum(p.pow(2.0).sum() for p in model.parameters())
+            loss = loss + l2_lambda * l2_norm
+
         epoch_loss += loss.item()
 
+        # loss_fn(model(X).squeeze(-1), y)  
         # Backpropagation
         loss.backward()
         optimizer.step()
@@ -157,9 +421,6 @@ def train(dataloader, model, loss_fn, optimizer):
 
     return epoch_loss / size
     
-
-
-
 def evaluate(dataloader, model, loss_fn, threshold=0):
     model.eval()
     total_loss = 0.0
@@ -190,70 +451,7 @@ def evaluate(dataloader, model, loss_fn, threshold=0):
     cm = confusion_matrix(all_labels, all_preds)
     
     return avg_eval_loss, auc, acc, prec, rec, cm    
-    # return avg_eval_loss, acc, prec, rec, cm    
-
-
-def logistic_loss(logits, y, FP_penalty:float=None, FN_penalty:float=None): 
-    z = -y * logits
-    base = torch.maximum(z, torch.zeros_like(logits)) + torch.log(1 + torch.exp(-torch.abs(z))) # more stable implementation of softplus
-    if FP_penalty:
-        FP_mask = (y < 0 ) & (logits > 0)   
-        # print(f"type(y): {type(y)}; y.size(): {y.size()}; y.dtype: {y.dtype}")
-        # print(f"type(logits): {type(logits)}; logits.size(): {logits.size()}; logits.dtype: {logits.dtype}")
-        # print(f"type(base): {type(base)}; len(base): {len(base)}; base[0].size(): {base[0].size()}; base[0].dtype: {base[0].dtype}")
-        # print(f"type(FP_mask): {type(FP_mask)}; FP_mask.size(): {FP_mask.size()}; FP_mask.dtype: {FP_mask.dtype}")
-        base[FP_mask] *= FP_penalty
-    if FN_penalty: 
-        FN_mask = (y > 0 ) & (logits < 0)  
-        base[FN_mask] *= FN_penalty
-    return base
 
 
 
-def loss_fn_factory(loss_fn_name, reduction='sum'): 
-    """
-    Factory function to create loss functions.
-    """
-    softplus_try = nn.Softplus()
 
-    loss_fn_map = {
-        # 'logistic': lambda logits, y: torch.maximum(-y*logits, torch.tensor((0))) + torch.log(1 + torch.exp(-torch.abs(-y*logits))), # more stable implementation of softplus
-        'logistic': lambda logits, y: logistic_loss(logits, y),
-        'perceptron': lambda logits, y: torch.clamp(-y * logits, min=0), 
-        'hinge': lambda logits, y: torch.clamp(1 - y * logits, min=0)
-    }
-
-    reduction_fn_map = {
-        'sum': torch.sum,   
-        'mean': torch.mean,
-    }
-    
-    assert loss_fn_name in loss_fn_map, f"Invalid loss function name: {loss_fn_name}"
-    assert reduction in reduction_fn_map or reduction is None, f"Invalid reduction: {reduction}"
-
-    loss_fn = loss_fn_map.get(loss_fn_name)
-
-    def func(logits, y, reduction=reduction): 
-        """
-        Args: 
-            logits:    (batch_size,)
-            y:         (batch_size,)
-            reduction: how should the result be aggregated: 'sum', 'mean', or None
-        """
-
-        losses = loss_fn(logits, y)
-        # print(f"logits: {logits}")
-        # print(f"losses: {losses}")
-        # print(f"logits.size(): {logits.size()}")
-        # print(f"y.size(): {y.size()}")
-        # print(f"losses.size(): {losses.size()}")
-        # print(f"losses: {losses}")
-
-        if reduction is None: 
-            return losses
-        
-        reduction_fn = reduction_fn_map.get(reduction)
-
-        return reduction_fn(losses) 
-
-    return func
