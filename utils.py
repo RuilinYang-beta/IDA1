@@ -2,6 +2,7 @@ import sys
 import os
 import csv
 import time 
+import random
 from functools import wraps
 from math import prod
 from itertools import product
@@ -14,12 +15,20 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, precision_score, recall_score, confusion_matrix, roc_auc_score
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix, roc_auc_score
 
 from models import LinearClassifier
 from const import DEVICE, BATCH_SIZE
 
 Split = Tuple[torch.Tensor, torch.Tensor]
+
+def randomness_init(seed=42):
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 def timer(format_func=lambda elapsed, *args, **kwargs: f"\tElapsed: {elapsed:.4f} seconds"):
     """
@@ -82,9 +91,11 @@ class EmailDataset(Dataset):
         return email, label
     
 
-def load_as_tensor(filepath, tf_transform=False, intercept=True): 
+def load_as_tensor(filepath, transposeX=False, tf_transform=False, intercept=True, report=False): 
     data = loadmat(filepath)
-    X_raw = data['X'].T             # (10000, 57173): 10000 examples, 57173 features; COO matrix
+    X_raw = data['X']           # (57173, 10000) for `emails.mat`; (10000, 8655) for `reduced_data.mat`
+    if transposeX:
+        X_raw = X_raw.T             
     if tf_transform: 
         # apply TF transformation, skip IDF; because dataset is unrealistically unbalanced
         X_raw = TfidfTransformer(use_idf=False).fit_transform(X_raw).tocoo()   
@@ -104,6 +115,14 @@ def load_as_tensor(filepath, tf_transform=False, intercept=True):
                                 X_raw.shape)
 
     Y = torch.from_numpy(Y_raw).to(torch.float32)    
+    if report: 
+        print(f"Loaded data from {filepath}:")
+        print(f"- X shape: {X.shape}, nnz: {X._nnz()}, density: {X._nnz()/(X.shape[0]*X.shape[1]):.6f}")
+        unique, counts = torch.unique(Y, return_counts=True)
+        print(f"- Y shape: {Y.shape}, class distribution:")
+        for u, c in zip(unique, counts):
+            print(f"  Class {u.item()}: {c.item()} ({c.item()/len(Y)*100:.1f}%)")
+        print()
     return X, Y
 
 
@@ -159,6 +178,7 @@ def stratified_split(X, Y, splits:Union[int, List[float]], random_state=42, repo
         subsets.append((X_part, Y_part))
 
     if report:
+        print(f"Stratified split into {len(splits)} parts with ratios {splits}:")
         for i, (X_part, Y_part) in enumerate(subsets):
             unique, counts = torch.unique(Y_part, return_counts=True)
             print(f"Subset {i}:")
@@ -169,12 +189,12 @@ def stratified_split(X, Y, splits:Union[int, List[float]], random_state=42, repo
     return subsets  
 
 
-def get_dataloader(splits:Union[Split, List[Split]], tf_transform, batch_size=BATCH_SIZE, shuffle=True, num_workers=0):
+def get_dataloader(splits:Union[Split, List[Split]], batch_size=BATCH_SIZE, shuffle=True, num_workers=0):
     if isinstance(splits, list):
-        return [_get_dataloader(s, tf_transform, batch_size, shuffle, num_workers) 
+        return [_get_dataloader(s, False, batch_size, shuffle, num_workers) 
                 for s in splits]
     else:
-        return _get_dataloader(splits, tf_transform, batch_size, shuffle, num_workers)
+        return _get_dataloader(splits, False, batch_size, shuffle, num_workers)
 
 
 def _get_dataloader(split:Split, tf_transform, batch_size, shuffle, num_workers):
@@ -197,19 +217,16 @@ def get_hyperparam_sets(hyperparam_dict):
 
     return hp_sets, num_hp_sets        
 
-def record_hp_performances(hp_performances, outer_fold_idx, path, aggregate=False): 
+def append_hp_performances(hp, performances, path, aggregate=False): 
     rows = []
-    for k, v in hp_performances.items():
-        k = dict(k)            
-        row = {}
-        if aggregate:
-            for inner_k, inner_v in v.items():   # v: { 'train_losses': [], 'dev_losses': [], 'aucs': [], 'cm': [] }
-                if isinstance(inner_v[0], np.ndarray): 
-                    v[inner_k] = (np.sum(inner_v, axis=0) / len(inner_v)).tolist()
-                else: 
-                    v[inner_k] = sum(inner_v) / len(inner_v)            
-        row = {'outer_fold': outer_fold_idx, 'hyperparams': k, **v, }   # merge key + value dict
-        rows.append(row)
+    if aggregate:
+        for k, v in performances.items():
+            if isinstance(v[0], np.ndarray): 
+                performances[k] = np.sum(v, axis=0) / len(v)
+            else: 
+                performances[k] = float(sum(v) / len(v))
+
+    rows.append({'hyperparams': dict(hp), **performances})
 
     # Collect all column names
     fieldnames = sorted({k for row in rows for k in row.keys()})
@@ -320,25 +337,25 @@ def loss_fn_factory(loss_fn_name, reduction='sum', **kwargs):
     return func
 
 @timer()
-def train(train_dl, eval_dl, hp, epochs=50, log_every=5, early_stopping=True, patience=5):
+def train(train_dl, eval_dl, hp, model_cls=LinearClassifier, epochs=50, log_every=5, early_stopping=True, patience=3, epsilon=1e-4, return_model=False):
     """
     Returns: 
         train_loss, eval_loss, auc, FP, FN of the model with lowest eval_loss
     """
     # unpack hyperparams
     hp = dict(hp)
-    loss_fn_name = hp.get('loss_fn_name')
     # TODO: remove default values; they are only for testing
+    loss_fn_name = hp.get('loss_fn_name', 'logistic')
     l2_lambda = hp.get('l2_lambda', None)
     FP_penalty = hp.get('FP_penalty', None)
-    lr = hp.get('lr', 1e-3)
+    lr = hp.get('lr', 0.1 if model_cls == LinearClassifier else 5e-5)
 
     # init loss_fn, model, optimizer
     loss_fn = loss_fn_factory(loss_fn_name, reduction="sum", FP_penalty=FP_penalty)
     n_features = train_dl.dataset.X.shape[1]
-    model = LinearClassifier(n_features, 1)  # d_in = n_features; d_out = 1
+    model = model_cls(n_features)  # d_in = n_features; d_out = 1
     model.to(DEVICE)
-    optimizer = torch.optim.SGD(model.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
     patience_counter = 0
 
@@ -346,34 +363,36 @@ def train(train_dl, eval_dl, hp, epochs=50, log_every=5, early_stopping=True, pa
         'train_loss': None,
         'eval_loss': float('inf'),
         'auc': None,
-        'cm': None, 
         'prec': None, 
-        'rec': None
+        'rec': None,
+        'f1': None,
+        'cm': None, 
     }
 
     for t in range(epochs):
         train_loss = train_epoch(train_dl, model, loss_fn, optimizer, l2_lambda=l2_lambda)
-        eval_loss, auc, acc, prec, rec, cm = evaluate(eval_dl, model, loss_fn)
-
-        # train_losses.append(train_loss)
-        # dev_losses.append(dev_loss)
-        # aucs.append(auc)
+        eval_loss, auc, prec, rec, f1, cm = None, None, None, None, None, None
+        if eval_dl:  # can be None when training on full data
+            eval_loss, auc, prec, rec, f1, cm = evaluate(eval_dl, model, loss_fn)
 
         if log_every: 
             if t % log_every == 0 or t == epochs - 1:
                 print(f"-------------------------------\nEpoch {t}")
-                print(f"- train loss: {train_loss:>7f}; dev loss: {eval_loss:>7f}; auc: {auc:>7f}")
-                print(cm)
+                print(f"- train loss: {train_loss:>7f}")
+                if eval_dl: 
+                    print(f"- dev loss: {eval_loss:>7f}; auc: {auc:>7f}")
+                    print(cm)
 
         # --------------- patience-based early stopping ---------------
         if early_stopping: 
-            if eval_loss < bests['eval_loss']:
+            if eval_dl and eval_loss < bests['eval_loss'] - epsilon:
                 bests['train_loss'] = train_loss
                 bests['eval_loss'] = eval_loss
                 bests['auc'] = auc
-                bests['cm'] = cm
                 bests['prec'] = prec
                 bests['rec'] = rec
+                bests['f1'] = f1
+                bests['cm'] = cm
                 patience_counter = 0
             else: 
                 patience_counter += 1
@@ -381,8 +400,12 @@ def train(train_dl, eval_dl, hp, epochs=50, log_every=5, early_stopping=True, pa
                     print(f"Dev loss not improving for {patience} epochs!\nEarly stopping...")
                     break
 
-    print("Done!")      
-    return bests.values()
+    print("Done!")    
+    
+    if return_model: 
+        return model, bests.values()
+    else: 
+        return bests.values()
 
 
 def train_epoch(dataloader, model, loss_fn, optimizer, l2_lambda=None):
@@ -441,17 +464,13 @@ def evaluate(dataloader, model, loss_fn, threshold=0):
     all_preds = torch.cat(all_preds)      # (N,)
     all_logits = torch.cat(all_logits)    # (N,)
     all_labels = torch.cat(all_labels)    # (N,)
-
     
     avg_eval_loss = total_loss / len(dataloader.dataset)
     auc = roc_auc_score(all_labels, all_logits)
-    acc = accuracy_score(all_labels, all_preds)
     prec = precision_score(all_labels, all_preds, zero_division=np.nan)
     rec = recall_score(all_labels, all_preds, zero_division=np.nan)
+    f1 = f1_score(all_labels, all_preds, zero_division=np.nan)
     cm = confusion_matrix(all_labels, all_preds)
     
-    return avg_eval_loss, auc, acc, prec, rec, cm    
-
-
-
+    return avg_eval_loss, auc, prec, rec, f1, cm    
 

@@ -1,0 +1,2 @@
+hyperparams,train_loss,eval_loss,eval_auc,eval_cm,eval_prec,eval_rec,eval_f1
+"{'loss_fn_name': 'logistic', 'FP_penalty': 5.0}",0.010130964911646313,0.03278434711694717,0.9992161374540902,"[[195, 2], [1, 802]]",0.9975124378109452,0.9987546699875467,0.9981331673926571
