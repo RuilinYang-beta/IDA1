@@ -337,7 +337,9 @@ def loss_fn_factory(loss_fn_name, reduction='sum', **kwargs):
     return func
 
 @timer()
-def train(train_dl, eval_dl, hp, model_cls=LinearClassifier, epochs=50, log_every=5, early_stopping=True, patience=3, epsilon=1e-4, return_model=False):
+def train(train_dl, eval_dl, hp, model_cls=LinearClassifier, 
+        epochs=50, log_every=5, early_stopping=True, patience=3, epsilon=1e-4, 
+        eval_threshold=0, return_model=False):
     """
     Returns: 
         train_loss, eval_loss, auc, FP, FN of the model with lowest eval_loss
@@ -373,7 +375,7 @@ def train(train_dl, eval_dl, hp, model_cls=LinearClassifier, epochs=50, log_ever
         train_loss = train_epoch(train_dl, model, loss_fn, optimizer, l2_lambda=l2_lambda)
         eval_loss, auc, prec, rec, f1, cm = None, None, None, None, None, None
         if eval_dl:  # can be None when training on full data
-            eval_loss, auc, prec, rec, f1, cm = evaluate(eval_dl, model, loss_fn)
+            eval_loss, auc, prec, rec, f1, cm = evaluate(eval_dl, model, loss_fn, threshold=eval_threshold)
 
         if log_every: 
             if t % log_every == 0 or t == epochs - 1:
@@ -403,9 +405,9 @@ def train(train_dl, eval_dl, hp, model_cls=LinearClassifier, epochs=50, log_ever
     print("Done!")    
     
     if return_model: 
-        return model, bests.values()
+        return model, bests
     else: 
-        return bests.values()
+        return bests
 
 
 def train_epoch(dataloader, model, loss_fn, optimizer, l2_lambda=None):

@@ -31,11 +31,11 @@ if __name__ == "__main__":
     OUTER_RESULTS_PATH = os.path.join("nn_results", f"outer_performances.csv")
     LOG_PATH = os.path.join("nn_results", f"log.txt")
 
-    paths = [LOG_PATH, INNER_RESULTS_PATH, OUTER_RESULTS_PATH]
-    for p in paths: 
-        if os.path.exists(p):
-            os.remove(p)   
-        os.makedirs(os.path.dirname(p), exist_ok=True)                    
+    # paths = [LOG_PATH, INNER_RESULTS_PATH, OUTER_RESULTS_PATH]
+    # for p in paths: 
+    #     if os.path.exists(p):
+    #         os.remove(p)   
+    #     os.makedirs(os.path.dirname(p), exist_ok=True)                    
 
     sys.stdout = Logger(LOG_PATH)
 
@@ -97,14 +97,11 @@ if __name__ == "__main__":
     full_train_split = merge_splits([train_split, dev_split])
     train_dl, test_dl = get_dataloader([full_train_split, test_split])  
 
-    train_loss, eval_loss, eval_auc, eval_prec, eval_rec, eval_f1, eval_cm = train(train_dl, test_dl, hp, 
-                                                                                model_cls=FeedForwardNet, 
-                                                                                epochs=N_EPOCH, patience=5, epsilon=0, 
-                                                                                log_every=1)
-    results = [{'hyperparams': hp, 
-            'train_loss': train_loss, 'eval_loss': eval_loss, 
-            'eval_auc': eval_auc, 'eval_cm': eval_cm.tolist(),
-            'eval_prec': eval_prec, 'eval_rec': eval_rec, 'eval_f1': eval_f1}]
+    model, bests = train(train_dl, test_dl, hp, 
+                        model_cls=FeedForwardNet, 
+                        epochs=N_EPOCH, patience=5, epsilon=0, 
+                        log_every=1, return_model=True)
+    results = [{'hyperparams': hp, **bests}]
     print(results)
 
     # Write to CSV
@@ -116,11 +113,13 @@ if __name__ == "__main__":
             writer.writeheader()
         writer.writerows(results)
 
+    torch.save(model.state_dict(), os.path.join("nn_results", "model_nn_outer.pth"))
+    print("outer eval model saved.")
 
     # --------------- train on all the data, save model ---------------  
     print(f"=============== train on all the data ================")   
     train_dl = get_dataloader((X,Y))  
-    model, _ = train(train_dl, None, hp, model_cls=FeedForwardNet, epochs=N_EPOCH, return_model=True) 
-    torch.save(model.state_dict(), "model_nn.pth")
-    print("model saved to model_nn.pth")
+    model, _ = train(train_dl, None, hp, model_cls=FeedForwardNet, epochs=N_EPOCH, return_model=True, early_stopping=False) 
+    torch.save(model.state_dict(), os.path.join("nn_results", "model_nn_full.pth"))
+    print("full eval model saved.")
 
