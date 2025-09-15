@@ -31,11 +31,11 @@ if __name__ == "__main__":
     OUTER_RESULTS_PATH = os.path.join("nn_results", f"outer_performances.csv")
     LOG_PATH = os.path.join("nn_results", f"log.txt")
 
-    # paths = [LOG_PATH, INNER_RESULTS_PATH, OUTER_RESULTS_PATH]
-    # for p in paths: 
-    #     if os.path.exists(p):
-    #         os.remove(p)   
-    #     os.makedirs(os.path.dirname(p), exist_ok=True)                    
+    paths = [LOG_PATH, INNER_RESULTS_PATH, OUTER_RESULTS_PATH]
+    for p in paths: 
+        if os.path.exists(p):
+            os.remove(p)   
+        os.makedirs(os.path.dirname(p), exist_ok=True)                    
 
     sys.stdout = Logger(LOG_PATH)
 

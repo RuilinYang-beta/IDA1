@@ -29,10 +29,10 @@ if __name__ == "__main__":
     OUTER_RESULTS_PATH = os.path.join("results", f"outer_performances.csv")
     LOG_PATH = os.path.join("results", f"log.txt")
 
-    # to_clear = [LOG_PATH, INNER_RESULTS_PATH, INNER_RESULTS_PATH_AGG, OUTER_RESULTS_PATH]
-    # for p in to_clear: 
-    #     if os.path.exists(p):
-    #         os.remove(p)   
+    to_clear = [LOG_PATH, INNER_RESULTS_PATH, INNER_RESULTS_PATH_AGG, OUTER_RESULTS_PATH]
+    for p in to_clear: 
+        if os.path.exists(p):
+            os.remove(p)   
 
     sys.stdout = Logger(LOG_PATH)
 
@@ -50,59 +50,59 @@ if __name__ == "__main__":
 
     hp_sets, num_hp_sets = get_hyperparam_sets(lin_hyperparams)
     hp_performances = {}
-    # for hp_idx, hp in enumerate(hp_sets): 
-    #     print(f"================ hp set [{hp_idx+1}/{num_hp_sets}] ================")
-    #     print(f"================ hp: {hp} ================")
-    #     # record the best result of K fold cross validation
-    #     # each inner list will have K such values
-    #     hp_performances[hp] = {
-    #         'train_losses': [],
-    #         'dev_losses': [],
-    #         'aucs': [], 
-    #         'precs': [],
-    #         'recs': [],
-    #         'f1s': [],
-    #         'cms': [], 
-    #     }
+    for hp_idx, hp in enumerate(hp_sets): 
+        print(f"================ hp set [{hp_idx+1}/{num_hp_sets}] ================")
+        print(f"================ hp: {hp} ================")
+        # record the best result of K fold cross validation
+        # each inner list will have K such values
+        hp_performances[hp] = {
+            'train_losses': [],
+            'dev_losses': [],
+            'aucs': [], 
+            'precs': [],
+            'recs': [],
+            'f1s': [],
+            'cms': [], 
+        }
 
-    #     for j_idx, j in enumerate(cv_indices):
-    #         print(f"---- Cross Validation Fold [{j_idx+1}/{K}] ----")
-    #         print(f"dev fold: {j}; train folds: {[idx for idx in cv_indices if idx != j]}")
-    #         # (X_part,Y_part)
-    #         dev_set = cv_splits[j]
-    #         # [ (X_part,Y_part), ...]
-    #         train_sets = [cv_splits[k] for k in cv_indices if k != j]
-    #         train_set = merge_splits(train_sets)
-    #         train_dl, dev_dl = get_dataloader([train_set, dev_set])
+        for j_idx, j in enumerate(cv_indices):
+            print(f"---- Cross Validation Fold [{j_idx+1}/{K}] ----")
+            print(f"dev fold: {j}; train folds: {[idx for idx in cv_indices if idx != j]}")
+            # (X_part,Y_part)
+            dev_set = cv_splits[j]
+            # [ (X_part,Y_part), ...]
+            train_sets = [cv_splits[k] for k in cv_indices if k != j]
+            train_set = merge_splits(train_sets)
+            train_dl, dev_dl = get_dataloader([train_set, dev_set])
 
-    #         train_loss, eval_loss, eval_auc, eval_prec, eval_rec, eval_f1, eval_cm  = train(train_dl, dev_dl, hp, epochs=N_EPOCH)
-    #         hp_performances[hp]['train_losses'].append(train_loss)
-    #         hp_performances[hp]['dev_losses'].append(eval_loss)
-    #         hp_performances[hp]['aucs'].append(eval_auc)
-    #         hp_performances[hp]['precs'].append(eval_prec)
-    #         hp_performances[hp]['f1s'].append(eval_f1)
-    #         hp_performances[hp]['recs'].append(eval_rec)
-    #         hp_performances[hp]['cms'].append(eval_cm)
-
-
-    #     # for a certain hp, average the performance across K inner CV folds
-    #     print(f"--------------- hp set [{hp_idx+1}/{num_hp_sets}] average CV performance ---------------")
-    #     hp_train_loss = sum(hp_performances[hp]['train_losses']) / len(hp_performances[hp]['train_losses'])
-    #     hp_eval_loss = sum(hp_performances[hp]['dev_losses']) / len(hp_performances[hp]['dev_losses'])
-    #     hp_auc = sum(hp_performances[hp]['aucs']) / len(hp_performances[hp]['aucs'])
-    #     hp_cm = np.sum(hp_performances[hp]['cms'], axis=0) / len(hp_performances[hp]['cms'])  # element-wise average confusion matrix
-    #     hp_prec = sum(hp_performances[hp]['precs']) / len(hp_performances[hp]['precs'])
-    #     hp_rec = sum(hp_performances[hp]['recs']) / len(hp_performances[hp]['recs'])
-    #     print(f"- train loss: {hp_train_loss:>7f}; dev loss: {hp_eval_loss:>7f}; auc: {hp_auc:>7f}; prec: {hp_prec:>7f}; rec: {hp_rec:>7f}")
-    #     print(hp_cm)
+            train_loss, eval_loss, eval_auc, eval_prec, eval_rec, eval_f1, eval_cm  = train(train_dl, dev_dl, hp, epochs=N_EPOCH)
+            hp_performances[hp]['train_losses'].append(train_loss)
+            hp_performances[hp]['dev_losses'].append(eval_loss)
+            hp_performances[hp]['aucs'].append(eval_auc)
+            hp_performances[hp]['precs'].append(eval_prec)
+            hp_performances[hp]['f1s'].append(eval_f1)
+            hp_performances[hp]['recs'].append(eval_rec)
+            hp_performances[hp]['cms'].append(eval_cm)
 
 
-    #     # --------------- save performances per outie ---------------
-    #     # for a certain outie, hp_performances has all CV results for each hp set
-    #     # aggregate: if True, CV results will be averaged
-    #     # there will be only |hp_performances| rows
-    #     append_hp_performances(hp, hp_performances[hp], INNER_RESULTS_PATH, aggregate=False)
-    #     append_hp_performances(hp, hp_performances[hp], INNER_RESULTS_PATH_AGG, aggregate=True)
+        # for a certain hp, average the performance across K inner CV folds
+        print(f"--------------- hp set [{hp_idx+1}/{num_hp_sets}] average CV performance ---------------")
+        hp_train_loss = sum(hp_performances[hp]['train_losses']) / len(hp_performances[hp]['train_losses'])
+        hp_eval_loss = sum(hp_performances[hp]['dev_losses']) / len(hp_performances[hp]['dev_losses'])
+        hp_auc = sum(hp_performances[hp]['aucs']) / len(hp_performances[hp]['aucs'])
+        hp_cm = np.sum(hp_performances[hp]['cms'], axis=0) / len(hp_performances[hp]['cms'])  # element-wise average confusion matrix
+        hp_prec = sum(hp_performances[hp]['precs']) / len(hp_performances[hp]['precs'])
+        hp_rec = sum(hp_performances[hp]['recs']) / len(hp_performances[hp]['recs'])
+        print(f"- train loss: {hp_train_loss:>7f}; dev loss: {hp_eval_loss:>7f}; auc: {hp_auc:>7f}; prec: {hp_prec:>7f}; rec: {hp_rec:>7f}")
+        print(hp_cm)
+
+
+        # --------------- save performances per outie ---------------
+        # for a certain outie, hp_performances has all CV results for each hp set
+        # aggregate: if True, CV results will be averaged
+        # there will be only |hp_performances| rows
+        append_hp_performances(hp, hp_performances[hp], INNER_RESULTS_PATH, aggregate=False)
+        append_hp_performances(hp, hp_performances[hp], INNER_RESULTS_PATH_AGG, aggregate=True)
 
     # --------------- choose the best hyperparam set, train on cv_split, get estimation ---------------     
     print(f"=============== outer evaluation ================")   
